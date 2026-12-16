@@ -1,23 +1,181 @@
 (function () {
   const STORAGE_KEY = 'doujiao_baby_food_v1';
+  const TRACKER_KEY = 'doujiao_daily_tracker_v1';
+  const ACTIVE_SLEEP_KEY = 'doujiao_active_sleep_v1';
   const meals = window.DOUJIAO_MEALS || [];
 
-  function loadState() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return { eaten: [], notes: {}, selectedDay: getDefaultDay() };
-      const parsed = JSON.parse(raw);
-      return {
-        eaten: Array.isArray(parsed.eaten) ? parsed.eaten : [],
-        notes: parsed.notes && typeof parsed.notes === 'object' ? parsed.notes : {},
-        selectedDay: parsed.selectedDay >= 1 && parsed.selectedDay <= 31 ? parsed.selectedDay : getDefaultDay()
-      };
-    } catch {
-      return { eaten: [], notes: {}, selectedDay: getDefaultDay() };
+  // ===== Tactile Haptics & Toast Feedback =====
+  let hapticLabel = null;
+  let toastEl = null;
+  let toastTimer = null;
+
+  function initFeedbackElements() {
+    const shell = document.querySelector('.app-shell');
+    if (shell && !toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.className = 'toast-pill';
+      shell.appendChild(toastEl);
+    }
+    if (!hapticLabel) {
+      // Hidden iOS 18+ Taptic switch element for Safari PWA micro-haptics
+      const label = document.createElement('label');
+      label.className = 'sr-haptic';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('switch', '');
+      label.appendChild(input);
+      document.body.appendChild(label);
+      hapticLabel = label;
     }
   }
 
-  function getDefaultDay() {
+  function triggerHaptic(type = 'light') {
+    try {
+      if (navigator.vibrate) {
+        if (type === 'success') navigator.vibrate([12, 36, 16]);
+        else if (type === 'medium') navigator.vibrate(18);
+        else navigator.vibrate(10);
+      }
+    } catch {}
+    try {
+      if (hapticLabel) hapticLabel.click();
+    } catch {}
+  }
+
+  function animateButton(el) {
+    if (!el) return;
+    el.classList.remove('btn-pop');
+    void el.offsetWidth;
+    el.classList.add('btn-pop');
+  }
+
+  function showToast(msg) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastEl.classList.remove('show');
+    }, 1700);
+  }
+
+  function playSlideAnim(el, direction) {
+    if (!el || !direction) return;
+    el.classList.remove('slide-in-left', 'slide-in-right');
+    void el.offsetWidth;
+    el.classList.add(direction === 'next' ? 'slide-in-right' : 'slide-in-left');
+  }
+
+  // ===== Reusable Horizontal Swipe-to-Switch-Day Handler =====
+  function attachPageSwipe(element, onSwipeNext, onSwipePrev) {
+    if (!element) return;
+    element.classList.add('swipe-surface');
+    let startX = 0;
+    let startY = 0;
+    let tracking = false;
+    let lockedHorizontal = false;
+    let lastDx = 0;
+
+    element.addEventListener('touchstart', e => {
+      if (e.touches.length !== 1) return;
+      const target = e.target;
+      // Do not hijack horizontal scroll strips or text inputs
+      if (target.closest('.day-strip, .icon-strip, input, textarea, select')) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      tracking = true;
+      lockedHorizontal = false;
+      lastDx = 0;
+      element.style.transition = 'none';
+    }, { passive: true });
+
+    element.addEventListener('touchmove', e => {
+      if (!tracking || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+      if (!lockedHorizontal) {
+        if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+          tracking = false;
+          element.style.transform = '';
+          return;
+        }
+        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          lockedHorizontal = true;
+        }
+      }
+      if (lockedHorizontal) {
+        lastDx = dx;
+        // Subtle damped rubber-band follow
+        const offset = Math.max(-44, Math.min(44, dx * 0.28));
+        element.style.transform = `translateX(${offset}px)`;
+      }
+    }, { passive: true });
+
+    function finishTouch() {
+      if (!tracking) return;
+      tracking = false;
+      element.style.transition = 'transform 0.18s ease-out';
+      element.style.transform = '';
+      if (lockedHorizontal && Math.abs(lastDx) >= 52) {
+        if (lastDx < 0) {
+          triggerHaptic('light');
+          onSwipeNext();
+        } else {
+          triggerHaptic('light');
+          onSwipePrev();
+        }
+      }
+      lockedHorizontal = false;
+      lastDx = 0;
+    }
+
+    element.addEventListener('touchend', finishTouch, { passive: true });
+    element.addEventListener('touchcancel', finishTouch, { passive: true });
+  }
+
+  // ===== Date & Time Helpers =====
+  function formatDateKey(dateObj) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const d = String(dateObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function parseDateKey(key) {
+    const [y, m, d] = key.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  function getNowHHMM(dateObj = new Date()) {
+    return `${String(dateObj.getHours()).padStart(2, '0')}:${String(dateObj.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function shiftTimeHHMM(hhmm, deltaMins) {
+    const [h, m] = hhmm.split(':').map(Number);
+    let total = (h * 60 + m + deltaMins) % 1440;
+    if (total < 0) total += 1440;
+    return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+  }
+
+  function calcSleepMinutes(start, end) {
+    if (!start || !end) return 0;
+    const [sh, sm] = start.split(':').map(Number);
+    const [eh, em] = end.split(':').map(Number);
+    let diff = (eh * 60 + em) - (sh * 60 + sm);
+    if (diff < 0) diff += 1440;
+    return diff;
+  }
+
+  function formatDuration(mins) {
+    if (!mins || mins <= 0) return '0分钟';
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `${m}分钟`;
+    if (m === 0) return `${h}小时`;
+    return `${h}小时${m}分`;
+  }
+
+  function getDefaultRecipeDay() {
     const start = new Date(2026, 11, 15);
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -26,25 +184,682 @@
     return 1;
   }
 
-  const saved = loadState();
-  let eatenDays = new Set(saved.eaten);
-  let dayNotes = saved.notes;
-  let selectedDay = saved.selectedDay;
-  let activeTab = 'recipes';
+  function loadRecipeState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { eaten: [], notes: {}, selectedDay: getDefaultRecipeDay() };
+      const parsed = JSON.parse(raw);
+      return {
+        eaten: Array.isArray(parsed.eaten) ? parsed.eaten : [],
+        notes: parsed.notes && typeof parsed.notes === 'object' ? parsed.notes : {},
+        selectedDay: parsed.selectedDay >= 1 && parsed.selectedDay <= 31 ? parsed.selectedDay : getDefaultRecipeDay()
+      };
+    } catch {
+      return { eaten: [], notes: {}, selectedDay: getDefaultRecipeDay() };
+    }
+  }
+
+  function loadTrackerState() {
+    try {
+      const raw = localStorage.getItem(TRACKER_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function loadActiveSleep() {
+    try {
+      const raw = localStorage.getItem(ACTIVE_SLEEP_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.startTs ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const savedRecipe = loadRecipeState();
+  let eatenDays = new Set(savedRecipe.eaten);
+  let dayNotes = savedRecipe.notes;
+  let selectedDay = savedRecipe.selectedDay;
   let cookMode = 'fry';
 
-  function persistState() {
+  let trackerLogs = loadTrackerState();
+  let activeSleep = loadActiveSleep();
+  let trackerDateKey = formatDateKey(new Date());
+  let activeTab = 'tracker';
+  let openBackfill = { milk: false, sleep: false, poop: false };
+  let lastAddedId = null;
+  let bumpMetric = null; // 'milk' | 'sleep' | 'poop'
+  let editingItem = null; // { type: 'milk'|'sleep'|'poop', id: string }
+
+  function persistRecipeState() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         eaten: Array.from(eatenDays),
         notes: dayNotes,
         selectedDay
       }));
-    } catch {
-      // Ignore storage quota errors in private browsing
-    }
+    } catch {}
   }
 
+  function persistTrackerState() {
+    try {
+      localStorage.setItem(TRACKER_KEY, JSON.stringify(trackerLogs));
+    } catch {}
+  }
+
+  function persistActiveSleep() {
+    try {
+      if (activeSleep) localStorage.setItem(ACTIVE_SLEEP_KEY, JSON.stringify(activeSleep));
+      else localStorage.removeItem(ACTIVE_SLEEP_KEY);
+    } catch {}
+  }
+
+  function getDayLog(key) {
+    if (!trackerLogs[key]) {
+      trackerLogs[key] = { milk: [], sleep: [], poop: [] };
+    }
+    const log = trackerLogs[key];
+    if (!Array.isArray(log.milk)) log.milk = [];
+    if (!Array.isArray(log.sleep)) log.sleep = [];
+    if (!Array.isArray(log.poop)) log.poop = [];
+    return log;
+  }
+
+  function formatTrackerDateLabel(key) {
+    const d = parseDateKey(key);
+    const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${week}`;
+  }
+
+  function shiftTrackerDay(delta) {
+    editingItem = null;
+    const d = parseDateKey(trackerDateKey);
+    d.setDate(d.getDate() + delta);
+    trackerDateKey = formatDateKey(d);
+    renderTracker(delta > 0 ? 'next' : 'prev');
+  }
+
+  function addMilkNow(ml) {
+    const amount = Number(ml);
+    if (!amount || amount <= 0) return;
+    const now = new Date();
+    const targetKey = formatDateKey(now);
+    const timeStr = getNowHHMM(now);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    trackerDateKey = targetKey;
+    getDayLog(targetKey).milk.push({ id, time: timeStr, ml: amount });
+    lastAddedId = id;
+    bumpMetric = 'milk';
+    persistTrackerState();
+    triggerHaptic('success');
+    showToast(`已记录吃奶 ${amount}ml · ${timeStr}`);
+    renderTracker();
+  }
+
+  function startSleepNow() {
+    const now = new Date();
+    const timeStr = getNowHHMM(now);
+    activeSleep = {
+      startTs: now.getTime(),
+      startHHMM: timeStr,
+      dateKey: formatDateKey(now)
+    };
+    trackerDateKey = activeSleep.dateKey;
+    bumpMetric = 'sleep';
+    persistActiveSleep();
+    triggerHaptic('medium');
+    showToast(`已开始睡眠计时 · ${timeStr}`);
+    renderTracker();
+  }
+
+  function endSleepNow() {
+    if (!activeSleep) return;
+    const now = new Date();
+    const endHHMM = getNowHHMM(now);
+    const targetKey = formatDateKey(now);
+    const elapsedMins = Math.max(1, Math.round((now.getTime() - activeSleep.startTs) / 60000));
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    getDayLog(targetKey).sleep.push({
+      id,
+      start: activeSleep.startHHMM,
+      end: endHHMM,
+      mins: elapsedMins
+    });
+    activeSleep = null;
+    trackerDateKey = targetKey;
+    lastAddedId = id;
+    bumpMetric = 'sleep';
+    persistActiveSleep();
+    persistTrackerState();
+    triggerHaptic('success');
+    showToast(`已记录睡眠 ${formatDuration(elapsedMins)}`);
+    renderTracker();
+  }
+
+  function cancelActiveSleep() {
+    activeSleep = null;
+    persistActiveSleep();
+    triggerHaptic('light');
+    showToast('已取消本次睡眠计时');
+    renderTracker();
+  }
+
+  function addPoopNow() {
+    const now = new Date();
+    const targetKey = formatDateKey(now);
+    const timeStr = getNowHHMM(now);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    trackerDateKey = targetKey;
+    getDayLog(targetKey).poop.push({ id, time: timeStr });
+    lastAddedId = id;
+    bumpMetric = 'poop';
+    persistTrackerState();
+    triggerHaptic('success');
+    showToast(`已记录排便 · ${timeStr}`);
+    renderTracker();
+  }
+
+  function getSleepEntryMins(item) {
+    if (typeof item.mins === 'number' && item.mins > 0) return item.mins;
+    return calcSleepMinutes(item.start, item.end);
+  }
+
+  function renderTracker(slideDir) {
+    const log = getDayLog(trackerDateKey);
+    const todayKey = formatDateKey(new Date());
+    const isToday = trackerDateKey === todayKey;
+
+    const totalMilk = log.milk.reduce((sum, item) => sum + (Number(item.ml) || 0), 0);
+    const totalSleepMins = log.sleep.reduce((sum, item) => sum + getSleepEntryMins(item), 0);
+    const poopCount = log.poop.length;
+
+    const nowTime = getNowHHMM();
+    const defaultSleepStart = shiftTimeHHMM(nowTime, -60);
+
+    const milkSorted = [...log.milk].sort((a, b) => a.time.localeCompare(b.time));
+    const sleepSorted = [...log.sleep].sort((a, b) => a.start.localeCompare(b.start));
+    const poopSorted = [...log.poop].sort((a, b) => a.time.localeCompare(b.time));
+
+    const activeSleepMins = activeSleep
+      ? Math.max(0, Math.floor((Date.now() - activeSleep.startTs) / 60000))
+      : 0;
+
+    const container = document.getElementById('tracker-scroll');
+    container.innerHTML = `
+      <!-- Date Switcher -->
+      <section class="date-nav">
+        <button class="date-nav-btn" id="tracker-prev-day" aria-label="前一天">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <div class="date-nav-label">
+          <span>${formatTrackerDateLabel(trackerDateKey)}</span>
+          ${isToday ? '<span class="today-tag">今天</span>' : ''}
+        </div>
+        <button class="date-nav-btn" id="tracker-next-day" aria-label="后一天">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+      </section>
+
+      <!-- Today Summary -->
+      <section class="summary-grid">
+        <div class="summary-tile">
+          <div class="summary-label">今日奶量</div>
+          <div class="summary-val sage ${bumpMetric === 'milk' ? 'num-bump' : ''}">${totalMilk} ml</div>
+          <div class="summary-sub">${log.milk.length} 次 · 目标600+</div>
+        </div>
+        <div class="summary-tile">
+          <div class="summary-label">今日睡眠</div>
+          <div class="summary-val ${bumpMetric === 'sleep' ? 'num-bump' : ''}">${formatDuration(totalSleepMins)}</div>
+          <div class="summary-sub">${activeSleep ? '睡眠中…' : `共 ${log.sleep.length} 段`}</div>
+        </div>
+        <div class="summary-tile">
+          <div class="summary-label">今日排便</div>
+          <div class="summary-val ${bumpMetric === 'poop' ? 'num-bump' : ''}">${poopCount} 次</div>
+          <div class="summary-sub">${poopSorted.length ? '最近 ' + poopSorted[poopSorted.length - 1].time : '暂无记录'}</div>
+        </div>
+      </section>
+
+      <!-- Milk Card -->
+      <section class="card">
+        <div class="card-header">
+          <h3 class="card-title">🍼 吃奶</h3>
+          <div class="card-header-right">
+            <span class="card-sub">共 ${totalMilk} ml</span>
+            <button class="backfill-link" data-backfill="milk">${openBackfill.milk ? '收起' : '补记'}</button>
+          </div>
+        </div>
+
+        <div class="quick-ml-grid">
+          <button class="quick-ml-btn" data-ml="120">120ml</button>
+          <button class="quick-ml-btn" data-ml="150">150ml</button>
+          <button class="quick-ml-btn" data-ml="180">180ml</button>
+          <button class="quick-ml-btn" data-ml="210">210ml</button>
+        </div>
+
+        <form class="quick-custom-row" id="milk-quick-form">
+          <label class="log-field">
+            <span class="log-field-label">其他奶量</span>
+            <input class="log-input" id="milk-quick-ml" type="number" inputmode="numeric" min="10" max="500" step="5" placeholder="输入 ml" required />
+          </label>
+          <button class="log-add-btn" type="submit">记当下</button>
+        </form>
+
+        ${openBackfill.milk ? `
+          <div class="backfill-panel">
+            <form class="log-form" id="milk-backfill-form">
+              <label class="log-field">
+                <span class="log-field-label">时间</span>
+                <input class="log-input" id="milk-time" type="time" value="${nowTime}" required />
+              </label>
+              <label class="log-field">
+                <span class="log-field-label">奶量</span>
+                <input class="log-input" id="milk-ml" type="number" inputmode="numeric" min="10" max="500" step="5" placeholder="ml" required />
+              </label>
+              <button class="log-add-btn" type="submit">补记</button>
+            </form>
+          </div>
+        ` : ''}
+
+        ${milkSorted.length ? `
+          <div class="log-list">
+            ${milkSorted.map(item => {
+              const isEditing = editingItem && editingItem.type === 'milk' && editingItem.id === item.id;
+              if (isEditing) {
+                return `
+                  <form class="log-item-editing" id="inline-edit-form" data-type="milk" data-id="${item.id}">
+                    <div class="edit-row-inputs">
+                      <label class="log-field">
+                        <span class="log-field-label">时间</span>
+                        <input class="log-input" id="edit-milk-time" type="time" value="${item.time}" required />
+                      </label>
+                      <label class="log-field">
+                        <span class="log-field-label">奶量</span>
+                        <input class="log-input" id="edit-milk-ml" type="number" inputmode="numeric" min="10" max="500" step="5" value="${item.ml}" required />
+                      </label>
+                    </div>
+                    <div class="edit-row-actions">
+                      <button type="button" class="edit-cancel-btn" id="inline-edit-cancel">取消</button>
+                      <button type="submit" class="edit-save-btn">保存</button>
+                    </div>
+                  </form>
+                `;
+              }
+              return `
+                <div class="log-item ${item.id === lastAddedId ? 'item-enter' : ''}">
+                  <div class="log-item-main">
+                    <span class="log-time">${item.time}</span>
+                    <span class="log-badge">${item.ml} ml</span>
+                  </div>
+                  <div class="log-actions">
+                    <button class="log-edit-btn" data-type="milk" data-id="${item.id}" aria-label="编辑">编辑</button>
+                    <button class="log-del-btn" data-type="milk" data-id="${item.id}" aria-label="删除">×</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : '<div class="log-empty">点上方奶量按钮，自动记录当下时间</div>'}
+      </section>
+
+      <!-- Sleep Card -->
+      <section class="card">
+        <div class="card-header">
+          <h3 class="card-title">🌙 睡觉</h3>
+          <div class="card-header-right">
+            <span class="card-sub">总计 ${formatDuration(totalSleepMins)}</span>
+            <button class="backfill-link" data-backfill="sleep">${openBackfill.sleep ? '收起' : '补记'}</button>
+          </div>
+        </div>
+
+        ${activeSleep ? `
+          <div class="sleeping-banner">
+            <div>
+              <div class="sleeping-status">正在睡觉 · 已睡 ${formatDuration(activeSleepMins)}</div>
+              <div class="sleeping-since">${activeSleep.startHHMM} 入睡</div>
+            </div>
+            <button class="cancel-link" id="cancel-sleep-btn">取消</button>
+          </div>
+          <button class="primary-tap-btn wake-btn" id="sleep-end-btn">☀️ 睡醒了（记当下 ${nowTime}）</button>
+        ` : `
+          <button class="primary-tap-btn" id="sleep-start-btn">🌙 睡着了（记当下 ${nowTime}）</button>
+        `}
+
+        ${openBackfill.sleep ? `
+          <div class="backfill-panel">
+            <form class="log-form" id="sleep-backfill-form">
+              <label class="log-field">
+                <span class="log-field-label">睡着</span>
+                <input class="log-input" id="sleep-start" type="time" value="${defaultSleepStart}" required />
+              </label>
+              <label class="log-field">
+                <span class="log-field-label">睡醒</span>
+                <input class="log-input" id="sleep-end" type="time" value="${nowTime}" required />
+              </label>
+              <button class="log-add-btn" type="submit">补记</button>
+            </form>
+          </div>
+        ` : ''}
+
+        ${sleepSorted.length ? `
+          <div class="log-list">
+            ${sleepSorted.map(item => {
+              const isEditing = editingItem && editingItem.type === 'sleep' && editingItem.id === item.id;
+              if (isEditing) {
+                return `
+                  <form class="log-item-editing" id="inline-edit-form" data-type="sleep" data-id="${item.id}">
+                    <div class="edit-row-inputs">
+                      <label class="log-field">
+                        <span class="log-field-label">睡着</span>
+                        <input class="log-input" id="edit-sleep-start" type="time" value="${item.start}" required />
+                      </label>
+                      <label class="log-field">
+                        <span class="log-field-label">睡醒</span>
+                        <input class="log-input" id="edit-sleep-end" type="time" value="${item.end}" required />
+                      </label>
+                    </div>
+                    <div class="edit-row-actions">
+                      <button type="button" class="edit-cancel-btn" id="inline-edit-cancel">取消</button>
+                      <button type="submit" class="edit-save-btn">保存</button>
+                    </div>
+                  </form>
+                `;
+              }
+              return `
+                <div class="log-item ${item.id === lastAddedId ? 'item-enter' : ''}">
+                  <div class="log-item-main">
+                    <span class="log-time">${item.start} – ${item.end}</span>
+                    <span class="log-badge">${formatDuration(getSleepEntryMins(item))}</span>
+                  </div>
+                  <div class="log-actions">
+                    <button class="log-edit-btn" data-type="sleep" data-id="${item.id}" aria-label="编辑">编辑</button>
+                    <button class="log-del-btn" data-type="sleep" data-id="${item.id}" aria-label="删除">×</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : '<div class="log-empty">睡着点一次、睡醒点一次，自动计算时长</div>'}
+      </section>
+
+      <!-- Poop Card -->
+      <section class="card">
+        <div class="card-header">
+          <h3 class="card-title">🌿 排便</h3>
+          <div class="card-header-right">
+            <span class="card-sub">今日 ${poopCount} 次</span>
+            <button class="backfill-link" data-backfill="poop">${openBackfill.poop ? '收起' : '补记'}</button>
+          </div>
+        </div>
+
+        <button class="primary-tap-btn soft-btn" id="poop-now-btn">🌿 记一次排便（当下 ${nowTime}）</button>
+
+        ${openBackfill.poop ? `
+          <div class="backfill-panel">
+            <form class="log-form" id="poop-backfill-form">
+              <label class="log-field">
+                <span class="log-field-label">排便时间</span>
+                <input class="log-input" id="poop-time" type="time" value="${nowTime}" required />
+              </label>
+              <button class="log-add-btn" type="submit">补记</button>
+            </form>
+          </div>
+        ` : ''}
+
+        ${poopSorted.length ? `
+          <div class="log-list">
+            ${poopSorted.map((item, idx) => {
+              const isEditing = editingItem && editingItem.type === 'poop' && editingItem.id === item.id;
+              if (isEditing) {
+                return `
+                  <form class="log-item-editing" id="inline-edit-form" data-type="poop" data-id="${item.id}">
+                    <div class="edit-row-inputs">
+                      <label class="log-field">
+                        <span class="log-field-label">排便时间</span>
+                        <input class="log-input" id="edit-poop-time" type="time" value="${item.time}" required />
+                      </label>
+                    </div>
+                    <div class="edit-row-actions">
+                      <button type="button" class="edit-cancel-btn" id="inline-edit-cancel">取消</button>
+                      <button type="submit" class="edit-save-btn">保存</button>
+                    </div>
+                  </form>
+                `;
+              }
+              return `
+                <div class="log-item ${item.id === lastAddedId ? 'item-enter' : ''}">
+                  <div class="log-item-main">
+                    <span class="log-time">${item.time}</span>
+                    <span class="log-badge">第 ${idx + 1} 次</span>
+                  </div>
+                  <div class="log-actions">
+                    <button class="log-edit-btn" data-type="poop" data-id="${item.id}" aria-label="编辑">编辑</button>
+                    <button class="log-del-btn" data-type="poop" data-id="${item.id}" aria-label="删除">×</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : '<div class="log-empty">点一下按钮即可记录排便时间，每日可多次</div>'}
+      </section>
+    `;
+
+    lastAddedId = null;
+    bumpMetric = null;
+    if (slideDir) playSlideAnim(container, slideDir);
+
+    // Date switcher buttons
+    document.getElementById('tracker-prev-day').addEventListener('click', e => {
+      animateButton(e.currentTarget);
+      triggerHaptic('light');
+      shiftTrackerDay(-1);
+    });
+
+    document.getElementById('tracker-next-day').addEventListener('click', e => {
+      animateButton(e.currentTarget);
+      triggerHaptic('light');
+      shiftTrackerDay(1);
+    });
+
+    // Backfill toggles
+    container.querySelectorAll('.backfill-link').forEach(btn => {
+      btn.addEventListener('click', () => {
+        triggerHaptic('light');
+        const key = btn.dataset.backfill;
+        openBackfill[key] = !openBackfill[key];
+        renderTracker();
+      });
+    });
+
+    // Milk presets
+    container.querySelectorAll('.quick-ml-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        animateButton(btn);
+        addMilkNow(btn.dataset.ml);
+      });
+    });
+
+    // Milk custom instant
+    document.getElementById('milk-quick-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const ml = Number(document.getElementById('milk-quick-ml').value);
+      addMilkNow(ml);
+    });
+
+    // Milk backfill
+    const milkBackfillForm = document.getElementById('milk-backfill-form');
+    if (milkBackfillForm) {
+      milkBackfillForm.addEventListener('submit', e => {
+        e.preventDefault();
+        const time = document.getElementById('milk-time').value;
+        const ml = Number(document.getElementById('milk-ml').value);
+        if (!time || !ml || ml <= 0) return;
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        getDayLog(trackerDateKey).milk.push({ id, time, ml });
+        openBackfill.milk = false;
+        lastAddedId = id;
+        bumpMetric = 'milk';
+        persistTrackerState();
+        triggerHaptic('success');
+        showToast(`已补记吃奶 ${ml}ml · ${time}`);
+        renderTracker();
+      });
+    }
+
+    // Sleep buttons
+    const sleepStartBtn = document.getElementById('sleep-start-btn');
+    if (sleepStartBtn) {
+      sleepStartBtn.addEventListener('click', () => {
+        animateButton(sleepStartBtn);
+        startSleepNow();
+      });
+    }
+    const sleepEndBtn = document.getElementById('sleep-end-btn');
+    if (sleepEndBtn) {
+      sleepEndBtn.addEventListener('click', () => {
+        animateButton(sleepEndBtn);
+        endSleepNow();
+      });
+    }
+    const cancelSleepBtn = document.getElementById('cancel-sleep-btn');
+    if (cancelSleepBtn) cancelSleepBtn.addEventListener('click', cancelActiveSleep);
+
+    const sleepBackfillForm = document.getElementById('sleep-backfill-form');
+    if (sleepBackfillForm) {
+      sleepBackfillForm.addEventListener('submit', e => {
+        e.preventDefault();
+        const start = document.getElementById('sleep-start').value;
+        const end = document.getElementById('sleep-end').value;
+        if (!start || !end) return;
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        getDayLog(trackerDateKey).sleep.push({ id, start, end });
+        openBackfill.sleep = false;
+        lastAddedId = id;
+        bumpMetric = 'sleep';
+        persistTrackerState();
+        triggerHaptic('success');
+        showToast(`已补记睡眠 ${formatDuration(calcSleepMinutes(start, end))}`);
+        renderTracker();
+      });
+    }
+
+    // Poop button
+    const poopBtn = document.getElementById('poop-now-btn');
+    poopBtn.addEventListener('click', () => {
+      animateButton(poopBtn);
+      addPoopNow();
+    });
+
+    const poopBackfillForm = document.getElementById('poop-backfill-form');
+    if (poopBackfillForm) {
+      poopBackfillForm.addEventListener('submit', e => {
+        e.preventDefault();
+        const time = document.getElementById('poop-time').value;
+        if (!time) return;
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        getDayLog(trackerDateKey).poop.push({ id, time });
+        openBackfill.poop = false;
+        lastAddedId = id;
+        bumpMetric = 'poop';
+        persistTrackerState();
+        triggerHaptic('success');
+        showToast(`已补记排便 · ${time}`);
+        renderTracker();
+      });
+    }
+
+    // Edit item
+    container.querySelectorAll('.log-edit-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        triggerHaptic('light');
+        editingItem = { type: btn.dataset.type, id: btn.dataset.id };
+        renderTracker();
+      });
+    });
+
+    const editCancelBtn = document.getElementById('inline-edit-cancel');
+    if (editCancelBtn) {
+      editCancelBtn.addEventListener('click', () => {
+        triggerHaptic('light');
+        editingItem = null;
+        renderTracker();
+      });
+    }
+
+    const editForm = document.getElementById('inline-edit-form');
+    if (editForm) {
+      editForm.addEventListener('submit', e => {
+        e.preventDefault();
+        const type = editForm.dataset.type;
+        const id = editForm.dataset.id;
+        const dayLog = getDayLog(trackerDateKey);
+        const target = dayLog[type].find(item => item.id === id);
+        if (!target) {
+          editingItem = null;
+          renderTracker();
+          return;
+        }
+        if (type === 'milk') {
+          const time = document.getElementById('edit-milk-time').value;
+          const ml = Number(document.getElementById('edit-milk-ml').value);
+          if (!time || !ml || ml <= 0) return;
+          target.time = time;
+          target.ml = ml;
+          bumpMetric = 'milk';
+        } else if (type === 'sleep') {
+          const start = document.getElementById('edit-sleep-start').value;
+          const end = document.getElementById('edit-sleep-end').value;
+          if (!start || !end) return;
+          target.start = start;
+          target.end = end;
+          delete target.mins; // Recalculate from edited start & end times
+          bumpMetric = 'sleep';
+        } else if (type === 'poop') {
+          const time = document.getElementById('edit-poop-time').value;
+          if (!time) return;
+          target.time = time;
+          bumpMetric = 'poop';
+        }
+        editingItem = null;
+        lastAddedId = id;
+        persistTrackerState();
+        triggerHaptic('success');
+        showToast('已更新记录');
+        renderTracker();
+      });
+    }
+
+    // Delete item
+    container.querySelectorAll('.log-del-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        triggerHaptic('light');
+        const type = btn.dataset.type;
+        const id = btn.dataset.id;
+        const dayLog = getDayLog(trackerDateKey);
+        dayLog[type] = dayLog[type].filter(item => item.id !== id);
+        if (editingItem && editingItem.type === type && editingItem.id === id) {
+          editingItem = null;
+        }
+        persistTrackerState();
+        renderTracker();
+      });
+    });
+  }
+
+  setInterval(() => {
+    if (activeTab === 'tracker' && !editingItem && !openBackfill.milk && !openBackfill.sleep && !openBackfill.poop) {
+      const focused = document.activeElement;
+      if (!focused || focused.tagName !== 'INPUT') {
+        renderTracker();
+      }
+    }
+  }, 30000);
+
+  // ===== Recipe Tab Logic =====
   function getMealDate(day) {
     const d = new Date(2026, 11, 14 + day);
     const month = d.getMonth() + 1;
@@ -191,7 +1006,7 @@
     }).join('');
   }
 
-  function renderDayDetail() {
+  function renderDayDetail(slideDir) {
     const m = meals.find(x => x.day === selectedDay);
     if (!m) return;
     const isEaten = eatenDays.has(m.day);
@@ -337,20 +1152,27 @@
       </section>
     `;
 
-    // Bind interactive controls
+    if (slideDir) playSlideAnim(container, slideDir);
+
     const eatenBtn = document.getElementById('toggle-eaten-btn');
     if (eatenBtn) {
-      eatenBtn.addEventListener('click', () => toggleEaten(m.day));
+      eatenBtn.addEventListener('click', () => {
+        animateButton(eatenBtn);
+        toggleEaten(m.day);
+      });
     }
+
     const noteInput = document.getElementById('daily-note-input');
     if (noteInput) {
       noteInput.addEventListener('input', e => {
         dayNotes[m.day] = e.target.value;
-        persistState();
+        persistRecipeState();
       });
     }
+
     container.querySelectorAll('.method-btn').forEach(btn => {
       btn.addEventListener('click', () => {
+        triggerHaptic('light');
         cookMode = btn.dataset.mode;
         renderDayDetail();
       });
@@ -383,12 +1205,13 @@
     }).join('');
   }
 
-  function selectDay(day, shouldScrollStrip = true) {
+  function selectDay(day, shouldScrollStrip = true, slideDir = null) {
+    if (day < 1 || day > 31) return;
     selectedDay = day;
     cookMode = 'fry';
-    persistState();
+    persistRecipeState();
     renderDayStrip();
-    renderDayDetail();
+    renderDayDetail(slideDir);
     document.getElementById('recipe-scroll').scrollTop = 0;
     if (shouldScrollStrip) {
       const el = document.getElementById(`strip-day-${day}`);
@@ -397,9 +1220,16 @@
   }
 
   function toggleEaten(day) {
-    if (eatenDays.has(day)) eatenDays.delete(day);
-    else eatenDays.add(day);
-    persistState();
+    let marked = false;
+    if (eatenDays.has(day)) {
+      eatenDays.delete(day);
+    } else {
+      eatenDays.add(day);
+      marked = true;
+    }
+    persistRecipeState();
+    triggerHaptic(marked ? 'success' : 'light');
+    if (marked) showToast(`已标记 第${day}天 已吃`);
     renderProgress();
     renderDayStrip();
     renderDayDetail();
@@ -408,6 +1238,7 @@
   function toggleCalendar(show) {
     const modal = document.getElementById('calendar-modal');
     if (show) {
+      triggerHaptic('light');
       renderCalendar();
       modal.classList.remove('hidden');
     } else {
@@ -415,41 +1246,66 @@
     }
   }
 
-  function switchTab(tab) {
+  function switchTab(tab, fromUser = false) {
+    if (fromUser) triggerHaptic('light');
     activeTab = tab;
+    const vTracker = document.getElementById('view-tracker');
     const vRecipes = document.getElementById('view-recipes');
     const vGuide = document.getElementById('view-guide');
+    const tTracker = document.getElementById('tab-tracker');
     const tRecipes = document.getElementById('tab-recipes');
     const tGuide = document.getElementById('tab-guide');
     const title = document.getElementById('header-title');
+    const subtitle = document.getElementById('header-subtitle');
+    const progressPill = document.getElementById('progress-pill');
     const calBtn = document.getElementById('calendar-btn');
 
-    if (tab === 'recipes') {
-      vRecipes.classList.remove('hidden');
-      vGuide.classList.add('hidden');
-      tRecipes.classList.add('active');
-      tGuide.classList.remove('active');
+    vTracker.classList.toggle('hidden', tab !== 'tracker');
+    vRecipes.classList.toggle('hidden', tab !== 'recipes');
+    vGuide.classList.toggle('hidden', tab !== 'guide');
+
+    tTracker.classList.toggle('active', tab === 'tracker');
+    tRecipes.classList.toggle('active', tab === 'recipes');
+    tGuide.classList.toggle('active', tab === 'guide');
+
+    if (tab === 'tracker') {
+      title.textContent = '豆角日常记录';
+      subtitle.textContent = '一键记录 · 左右滑切换日期';
+      progressPill.classList.add('hidden-el');
+      calBtn.classList.add('hidden-btn');
+      renderTracker();
+    } else if (tab === 'recipes') {
       title.textContent = '豆角的辅食计划';
+      subtitle.textContent = '2026.12.15 起 · 左右滑切换日期';
+      progressPill.classList.remove('hidden-el');
       calBtn.classList.remove('hidden-btn');
+      setTimeout(() => {
+        const el = document.getElementById(`strip-day-${selectedDay}`);
+        if (el) el.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
+      }, 30);
     } else {
-      vRecipes.classList.add('hidden');
-      vGuide.classList.remove('hidden');
-      tGuide.classList.add('active');
-      tRecipes.classList.remove('active');
       title.textContent = '喂养指南';
+      subtitle.textContent = '性状 · 用量 · 安全与护理';
+      progressPill.classList.add('hidden-el');
       calBtn.classList.add('hidden-btn');
     }
   }
 
-  // Event delegation
+  // Event listeners
   document.getElementById('day-strip').addEventListener('click', e => {
     const btn = e.target.closest('.day-pill');
-    if (btn) selectDay(Number(btn.dataset.day));
+    if (btn) {
+      triggerHaptic('light');
+      const nextDay = Number(btn.dataset.day);
+      const dir = nextDay > selectedDay ? 'next' : nextDay < selectedDay ? 'prev' : null;
+      selectDay(nextDay, true, dir);
+    }
   });
 
   document.getElementById('calendar-grid').addEventListener('click', e => {
     const btn = e.target.closest('.cal-cell');
     if (btn) {
+      triggerHaptic('light');
       toggleCalendar(false);
       if (activeTab !== 'recipes') switchTab('recipes');
       selectDay(Number(btn.dataset.day));
@@ -462,10 +1318,23 @@
     if (e.target.id === 'calendar-modal') toggleCalendar(false);
   });
 
-  document.getElementById('tab-recipes').addEventListener('click', () => switchTab('recipes'));
-  document.getElementById('tab-guide').addEventListener('click', () => switchTab('guide'));
+  document.getElementById('tab-tracker').addEventListener('click', () => switchTab('tracker', true));
+  document.getElementById('tab-recipes').addEventListener('click', () => switchTab('recipes', true));
+  document.getElementById('tab-guide').addEventListener('click', () => switchTab('guide', true));
 
-  // Register Service Worker for offline PWA support
+  // Attach full-page left/right swipe gestures on both date-based tabs
+  attachPageSwipe(
+    document.getElementById('tracker-scroll'),
+    () => shiftTrackerDay(1),
+    () => shiftTrackerDay(-1)
+  );
+
+  attachPageSwipe(
+    document.getElementById('recipe-scroll'),
+    () => { if (selectedDay < 31) selectDay(selectedDay + 1, true, 'next'); },
+    () => { if (selectedDay > 1) selectDay(selectedDay - 1, true, 'prev'); }
+  );
+
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -473,11 +1342,9 @@
   }
 
   // Init
+  initFeedbackElements();
   renderProgress();
   renderDayStrip();
   renderDayDetail();
-  setTimeout(() => {
-    const el = document.getElementById(`strip-day-${selectedDay}`);
-    if (el) el.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
-  }, 50);
+  switchTab('tracker');
 })();
