@@ -1,4 +1,4 @@
-const CACHE_NAME = 'doujiao-baby-food-v7';
+const CACHE_NAME = 'doujiao-baby-food-v8';
 const ASSETS = [
   './',
   './index.html',

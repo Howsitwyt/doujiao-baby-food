@@ -17,7 +17,6 @@
       shell.appendChild(toastEl);
     }
     if (!hapticLabel) {
-      // Hidden iOS 18+ Taptic switch element for Safari PWA micro-haptics
       const label = document.createElement('label');
       label.className = 'sr-haptic';
       const input = document.createElement('input');
@@ -75,61 +74,6 @@
     if (metaTheme) metaTheme.setAttribute('content', isTodayView ? '#F1F7F2' : '#FAF8F5');
   }
 
-  // ===== Reusable Horizontal Swipe-to-Switch-Day Handler (Instant, no slide animation) =====
-  function attachPageSwipe(element, onSwipeNext, onSwipePrev) {
-    if (!element) return;
-    element.classList.add('swipe-surface');
-    let startX = 0;
-    let startY = 0;
-    let tracking = false;
-    let lockedHorizontal = false;
-    let lastDx = 0;
-
-    element.addEventListener('touchstart', e => {
-      if (e.touches.length !== 1) return;
-      const target = e.target;
-      if (target.closest('.day-strip, .icon-strip, input, textarea, select')) return;
-      startX = e.touches[0].clientX;
-      startY = e.touches[0].clientY;
-      tracking = true;
-      lockedHorizontal = false;
-      lastDx = 0;
-    }, { passive: true });
-
-    element.addEventListener('touchmove', e => {
-      if (!tracking || e.touches.length !== 1) return;
-      const dx = e.touches[0].clientX - startX;
-      const dy = e.touches[0].clientY - startY;
-      if (!lockedHorizontal) {
-        if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
-          tracking = false;
-          return;
-        }
-        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-          lockedHorizontal = true;
-        }
-      }
-      if (lockedHorizontal) {
-        lastDx = dx;
-      }
-    }, { passive: true });
-
-    function finishTouch() {
-      if (!tracking) return;
-      tracking = false;
-      if (lockedHorizontal && Math.abs(lastDx) >= 52) {
-        triggerHaptic('light');
-        if (lastDx < 0) onSwipeNext();
-        else onSwipePrev();
-      }
-      lockedHorizontal = false;
-      lastDx = 0;
-    }
-
-    element.addEventListener('touchend', finishTouch, { passive: true });
-    element.addEventListener('touchcancel', finishTouch, { passive: true });
-  }
-
   // ===== Date & Time Helpers =====
   function formatDateKey(dateObj) {
     const y = dateObj.getFullYear();
@@ -170,6 +114,15 @@
     if (h === 0) return `${m}分钟`;
     if (m === 0) return `${h}小时`;
     return `${h}小时${m}分`;
+  }
+
+  function formatDurationCompact(mins) {
+    if (!mins || mins <= 0) return '—';
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `${m}分`;
+    if (m === 0) return `${h}小时`;
+    return `${h}h${m}m`;
   }
 
   function getDefaultRecipeDay() {
@@ -230,8 +183,8 @@
   let activeTab = 'tracker';
   let openBackfill = { milk: false, sleep: false, poop: false };
   let lastAddedId = null;
-  let bumpMetric = null; // 'milk' | 'sleep' | 'poop'
-  let editingItem = null; // { type: 'milk'|'sleep'|'poop', id: string }
+  let bumpMetric = null;
+  let editingItem = null;
 
   function persistRecipeState() {
     try {
@@ -267,6 +220,16 @@
     return log;
   }
 
+  function getDayLogReadOnly(key) {
+    const log = trackerLogs[key];
+    if (!log) return { milk: [], sleep: [], poop: [] };
+    return {
+      milk: Array.isArray(log.milk) ? log.milk : [],
+      sleep: Array.isArray(log.sleep) ? log.sleep : [],
+      poop: Array.isArray(log.poop) ? log.poop : []
+    };
+  }
+
   function formatTrackerDateLabel(key) {
     const d = parseDateKey(key);
     const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
@@ -275,10 +238,11 @@
 
   function shiftTrackerDay(delta) {
     editingItem = null;
+    openBackfill = { milk: false, sleep: false, poop: false };
     const d = parseDateKey(trackerDateKey);
     d.setDate(d.getDate() + delta);
     trackerDateKey = formatDateKey(d);
-    renderTracker(delta > 0 ? 'next' : 'prev');
+    renderTracker(true);
   }
 
   function addMilkNow(ml) {
@@ -366,10 +330,15 @@
     return calcSleepMinutes(item.start, item.end);
   }
 
-  function renderTracker(slideDir) {
-    const log = getDayLog(trackerDateKey);
+  function renderTracker(resetScroll = false) {
     const todayKey = formatDateKey(new Date());
     const isToday = trackerDateKey === todayKey;
+    const log = isToday ? getDayLog(trackerDateKey) : getDayLogReadOnly(trackerDateKey);
+
+    if (!isToday) {
+      editingItem = null;
+      openBackfill = { milk: false, sleep: false, poop: false };
+    }
 
     const totalMilk = log.milk.reduce((sum, item) => sum + (Number(item.ml) || 0), 0);
     const totalSleepMins = log.sleep.reduce((sum, item) => sum + getSleepEntryMins(item), 0);
@@ -389,6 +358,9 @@
     const container = document.getElementById('tracker-scroll');
     const prevScrollTop = container.scrollTop;
     const addedIdForScroll = lastAddedId;
+
+    container.classList.toggle('tracker-readonly', !isToday);
+
     container.innerHTML = `
       <!-- Date Switcher -->
       <section class="date-nav ${isToday ? 'is-today' : ''}">
@@ -398,28 +370,34 @@
         <div class="date-nav-label">
           <span>${formatTrackerDateLabel(trackerDateKey)}</span>
           ${isToday
-            ? '<span class="today-tag">今天</span>'
-            : '<button class="back-today-btn" id="tracker-back-today">回今天</button>'}
+            ? '<span class="today-tag">当日</span>'
+            : '<button class="back-today-btn" id="tracker-back-today">回当日</button>'}
         </div>
         <button class="date-nav-btn" id="tracker-next-day" aria-label="后一天">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
         </button>
       </section>
 
-      <!-- Today Summary -->
+      ${!isToday ? `
+        <div class="readonly-notice">
+          <span>非当日记录 · 仅查看（不可编辑）</span>
+        </div>
+      ` : ''}
+
+      <!-- Summary -->
       <section class="summary-grid">
         <div class="summary-tile">
-          <div class="summary-label">今日奶量</div>
+          <div class="summary-label">${isToday ? '当日奶量' : '该日奶量'}</div>
           <div class="summary-val sage ${bumpMetric === 'milk' ? 'num-bump' : ''}">${totalMilk} ml</div>
           <div class="summary-sub">${log.milk.length} 次 · 目标600+</div>
         </div>
         <div class="summary-tile">
-          <div class="summary-label">今日睡眠</div>
+          <div class="summary-label">${isToday ? '当日睡眠' : '该日睡眠'}</div>
           <div class="summary-val ${bumpMetric === 'sleep' ? 'num-bump' : ''}">${formatDuration(totalSleepMins)}</div>
-          <div class="summary-sub">${activeSleep ? '睡眠中…' : `共 ${log.sleep.length} 段`}</div>
+          <div class="summary-sub">${isToday && activeSleep ? '睡眠中…' : `共 ${log.sleep.length} 段`}</div>
         </div>
         <div class="summary-tile">
-          <div class="summary-label">今日排便</div>
+          <div class="summary-label">${isToday ? '当日排便' : '该日排便'}</div>
           <div class="summary-val ${bumpMetric === 'poop' ? 'num-bump' : ''}">${poopCount} 次</div>
           <div class="summary-sub">${poopSorted.length ? '最近 ' + poopSorted[poopSorted.length - 1].time : '暂无记录'}</div>
         </div>
@@ -431,45 +409,47 @@
           <h3 class="card-title">🍼 吃奶</h3>
           <div class="card-header-right">
             <span class="card-sub">共 ${totalMilk} ml</span>
-            <button class="backfill-link" data-backfill="milk">${openBackfill.milk ? '收起' : '补记'}</button>
+            ${isToday ? `<button class="backfill-link" data-backfill="milk">${openBackfill.milk ? '收起' : '补记'}</button>` : ''}
           </div>
         </div>
 
-        <div class="quick-ml-grid">
-          <button class="quick-ml-btn" data-ml="120">120ml</button>
-          <button class="quick-ml-btn" data-ml="150">150ml</button>
-          <button class="quick-ml-btn" data-ml="180">180ml</button>
-          <button class="quick-ml-btn" data-ml="210">210ml</button>
-        </div>
-
-        <form class="quick-custom-row" id="milk-quick-form">
-          <label class="log-field">
-            <span class="log-field-label">其他奶量</span>
-            <input class="log-input" id="milk-quick-ml" type="number" inputmode="numeric" min="10" max="500" step="5" placeholder="输入 ml" required />
-          </label>
-          <button class="log-add-btn" type="submit">记当下</button>
-        </form>
-
-        ${openBackfill.milk ? `
-          <div class="backfill-panel">
-            <form class="log-form" id="milk-backfill-form">
-              <label class="log-field">
-                <span class="log-field-label">时间</span>
-                <input class="log-input" id="milk-time" type="time" value="${nowTime}" required />
-              </label>
-              <label class="log-field">
-                <span class="log-field-label">奶量</span>
-                <input class="log-input" id="milk-ml" type="number" inputmode="numeric" min="10" max="500" step="5" placeholder="ml" required />
-              </label>
-              <button class="log-add-btn" type="submit">补记</button>
-            </form>
+        ${isToday ? `
+          <div class="quick-ml-grid">
+            <button class="quick-ml-btn" data-ml="120">120ml</button>
+            <button class="quick-ml-btn" data-ml="150">150ml</button>
+            <button class="quick-ml-btn" data-ml="180">180ml</button>
+            <button class="quick-ml-btn" data-ml="210">210ml</button>
           </div>
+
+          <form class="quick-custom-row" id="milk-quick-form">
+            <label class="log-field">
+              <span class="log-field-label">其他奶量</span>
+              <input class="log-input" id="milk-quick-ml" type="number" inputmode="numeric" min="10" max="500" step="5" placeholder="输入 ml" required />
+            </label>
+            <button class="log-add-btn" type="submit">记当下</button>
+          </form>
+
+          ${openBackfill.milk ? `
+            <div class="backfill-panel">
+              <form class="log-form" id="milk-backfill-form">
+                <label class="log-field">
+                  <span class="log-field-label">时间</span>
+                  <input class="log-input" id="milk-time" type="time" value="${nowTime}" required />
+                </label>
+                <label class="log-field">
+                  <span class="log-field-label">奶量</span>
+                  <input class="log-input" id="milk-ml" type="number" inputmode="numeric" min="10" max="500" step="5" placeholder="ml" required />
+                </label>
+                <button class="log-add-btn" type="submit">补记</button>
+              </form>
+            </div>
+          ` : ''}
         ` : ''}
 
         ${milkSorted.length ? `
           <div class="log-list">
             ${milkSorted.map(item => {
-              const isEditing = editingItem && editingItem.type === 'milk' && editingItem.id === item.id;
+              const isEditing = isToday && editingItem && editingItem.type === 'milk' && editingItem.id === item.id;
               if (isEditing) {
                 return `
                   <form class="log-item-editing" id="inline-edit-form" data-type="milk" data-id="${item.id}">
@@ -496,15 +476,17 @@
                     <span class="log-time">${item.time}</span>
                     <span class="log-badge">${item.ml} ml</span>
                   </div>
-                  <div class="log-actions">
-                    <button class="log-edit-btn" data-type="milk" data-id="${item.id}" aria-label="编辑">编辑</button>
-                    <button class="log-del-btn" data-type="milk" data-id="${item.id}" aria-label="删除">×</button>
-                  </div>
+                  ${isToday ? `
+                    <div class="log-actions">
+                      <button class="log-edit-btn" data-type="milk" data-id="${item.id}" aria-label="编辑">编辑</button>
+                      <button class="log-del-btn" data-type="milk" data-id="${item.id}" aria-label="删除">×</button>
+                    </div>
+                  ` : ''}
                 </div>
               `;
             }).join('')}
           </div>
-        ` : '<div class="log-empty">点上方奶量按钮，自动记录当下时间</div>'}
+        ` : `<div class="log-empty">${isToday ? '点上方奶量按钮，自动记录当下时间' : '当日无吃奶记录'}</div>`}
       </section>
 
       <!-- Sleep Card -->
@@ -513,43 +495,45 @@
           <h3 class="card-title">🌙 睡觉</h3>
           <div class="card-header-right">
             <span class="card-sub">总计 ${formatDuration(totalSleepMins)}</span>
-            <button class="backfill-link" data-backfill="sleep">${openBackfill.sleep ? '收起' : '补记'}</button>
+            ${isToday ? `<button class="backfill-link" data-backfill="sleep">${openBackfill.sleep ? '收起' : '补记'}</button>` : ''}
           </div>
         </div>
 
-        ${activeSleep ? `
-          <div class="sleeping-banner">
-            <div>
-              <div class="sleeping-status">正在睡觉 · 已睡 ${formatDuration(activeSleepMins)}</div>
-              <div class="sleeping-since">${activeSleep.startHHMM} 入睡</div>
+        ${isToday ? `
+          ${activeSleep ? `
+            <div class="sleeping-banner">
+              <div>
+                <div class="sleeping-status">正在睡觉 · 已睡 ${formatDuration(activeSleepMins)}</div>
+                <div class="sleeping-since">${activeSleep.startHHMM} 入睡</div>
+              </div>
+              <button class="cancel-link" id="cancel-sleep-btn">取消</button>
             </div>
-            <button class="cancel-link" id="cancel-sleep-btn">取消</button>
-          </div>
-          <button class="primary-tap-btn wake-btn" id="sleep-end-btn">☀️ 睡醒了（记当下 ${nowTime}）</button>
-        ` : `
-          <button class="primary-tap-btn" id="sleep-start-btn">🌙 睡着了（记当下 ${nowTime}）</button>
-        `}
+            <button class="primary-tap-btn wake-btn" id="sleep-end-btn">☀️ 睡醒了（记当下 ${nowTime}）</button>
+          ` : `
+            <button class="primary-tap-btn" id="sleep-start-btn">🌙 睡着了（记当下 ${nowTime}）</button>
+          `}
 
-        ${openBackfill.sleep ? `
-          <div class="backfill-panel">
-            <form class="log-form" id="sleep-backfill-form">
-              <label class="log-field">
-                <span class="log-field-label">睡着</span>
-                <input class="log-input" id="sleep-start" type="time" value="${defaultSleepStart}" required />
-              </label>
-              <label class="log-field">
-                <span class="log-field-label">睡醒</span>
-                <input class="log-input" id="sleep-end" type="time" value="${nowTime}" required />
-              </label>
-              <button class="log-add-btn" type="submit">补记</button>
-            </form>
-          </div>
+          ${openBackfill.sleep ? `
+            <div class="backfill-panel">
+              <form class="log-form" id="sleep-backfill-form">
+                <label class="log-field">
+                  <span class="log-field-label">睡着</span>
+                  <input class="log-input" id="sleep-start" type="time" value="${defaultSleepStart}" required />
+                </label>
+                <label class="log-field">
+                  <span class="log-field-label">睡醒</span>
+                  <input class="log-input" id="sleep-end" type="time" value="${nowTime}" required />
+                </label>
+                <button class="log-add-btn" type="submit">补记</button>
+              </form>
+            </div>
+          ` : ''}
         ` : ''}
 
         ${sleepSorted.length ? `
           <div class="log-list">
             ${sleepSorted.map(item => {
-              const isEditing = editingItem && editingItem.type === 'sleep' && editingItem.id === item.id;
+              const isEditing = isToday && editingItem && editingItem.type === 'sleep' && editingItem.id === item.id;
               if (isEditing) {
                 return `
                   <form class="log-item-editing" id="inline-edit-form" data-type="sleep" data-id="${item.id}">
@@ -576,15 +560,17 @@
                     <span class="log-time">${item.start} – ${item.end}</span>
                     <span class="log-badge">${formatDuration(getSleepEntryMins(item))}</span>
                   </div>
-                  <div class="log-actions">
-                    <button class="log-edit-btn" data-type="sleep" data-id="${item.id}" aria-label="编辑">编辑</button>
-                    <button class="log-del-btn" data-type="sleep" data-id="${item.id}" aria-label="删除">×</button>
-                  </div>
+                  ${isToday ? `
+                    <div class="log-actions">
+                      <button class="log-edit-btn" data-type="sleep" data-id="${item.id}" aria-label="编辑">编辑</button>
+                      <button class="log-del-btn" data-type="sleep" data-id="${item.id}" aria-label="删除">×</button>
+                    </div>
+                  ` : ''}
                 </div>
               `;
             }).join('')}
           </div>
-        ` : '<div class="log-empty">睡着点一次、睡醒点一次，自动计算时长</div>'}
+        ` : `<div class="log-empty">${isToday ? '睡着点一次、睡醒点一次，自动计算时长' : '当日无睡眠记录'}</div>`}
       </section>
 
       <!-- Poop Card -->
@@ -592,29 +578,31 @@
         <div class="card-header">
           <h3 class="card-title">🌿 排便</h3>
           <div class="card-header-right">
-            <span class="card-sub">今日 ${poopCount} 次</span>
-            <button class="backfill-link" data-backfill="poop">${openBackfill.poop ? '收起' : '补记'}</button>
+            <span class="card-sub">共 ${poopCount} 次</span>
+            ${isToday ? `<button class="backfill-link" data-backfill="poop">${openBackfill.poop ? '收起' : '补记'}</button>` : ''}
           </div>
         </div>
 
-        <button class="primary-tap-btn soft-btn" id="poop-now-btn">🌿 记一次排便（当下 ${nowTime}）</button>
+        ${isToday ? `
+          <button class="primary-tap-btn soft-btn" id="poop-now-btn">🌿 记一次排便（当下 ${nowTime}）</button>
 
-        ${openBackfill.poop ? `
-          <div class="backfill-panel">
-            <form class="log-form" id="poop-backfill-form">
-              <label class="log-field">
-                <span class="log-field-label">排便时间</span>
-                <input class="log-input" id="poop-time" type="time" value="${nowTime}" required />
-              </label>
-              <button class="log-add-btn" type="submit">补记</button>
-            </form>
-          </div>
+          ${openBackfill.poop ? `
+            <div class="backfill-panel">
+              <form class="log-form" id="poop-backfill-form">
+                <label class="log-field">
+                  <span class="log-field-label">排便时间</span>
+                  <input class="log-input" id="poop-time" type="time" value="${nowTime}" required />
+                </label>
+                <button class="log-add-btn" type="submit">补记</button>
+              </form>
+            </div>
+          ` : ''}
         ` : ''}
 
         ${poopSorted.length ? `
           <div class="log-list">
             ${poopSorted.map((item, idx) => {
-              const isEditing = editingItem && editingItem.type === 'poop' && editingItem.id === item.id;
+              const isEditing = isToday && editingItem && editingItem.type === 'poop' && editingItem.id === item.id;
               if (isEditing) {
                 return `
                   <form class="log-item-editing" id="inline-edit-form" data-type="poop" data-id="${item.id}">
@@ -637,15 +625,17 @@
                     <span class="log-time">${item.time}</span>
                     <span class="log-badge">第 ${idx + 1} 次</span>
                   </div>
-                  <div class="log-actions">
-                    <button class="log-edit-btn" data-type="poop" data-id="${item.id}" aria-label="编辑">编辑</button>
-                    <button class="log-del-btn" data-type="poop" data-id="${item.id}" aria-label="删除">×</button>
-                  </div>
+                  ${isToday ? `
+                    <div class="log-actions">
+                      <button class="log-edit-btn" data-type="poop" data-id="${item.id}" aria-label="编辑">编辑</button>
+                      <button class="log-del-btn" data-type="poop" data-id="${item.id}" aria-label="删除">×</button>
+                    </div>
+                  ` : ''}
                 </div>
               `;
             }).join('')}
           </div>
-        ` : '<div class="log-empty">点一下按钮即可记录排便时间，每日可多次</div>'}
+        ` : `<div class="log-empty">${isToday ? '点一下按钮即可记录排便时间，每日可多次' : '当日无排便记录'}</div>`}
       </section>
     `;
 
@@ -653,7 +643,7 @@
     bumpMetric = null;
     updateTodayTheme();
 
-    container.scrollTop = slideDir ? 0 : prevScrollTop;
+    container.scrollTop = resetScroll ? 0 : prevScrollTop;
     if (addedIdForScroll) {
       const newEl = container.querySelector('.item-enter');
       if (newEl) {
@@ -663,17 +653,7 @@
       }
     }
 
-    const backTodayBtn = document.getElementById('tracker-back-today');
-    if (backTodayBtn) {
-      backTodayBtn.addEventListener('click', () => {
-        triggerHaptic('light');
-        editingItem = null;
-        trackerDateKey = formatDateKey(new Date());
-        renderTracker();
-      });
-    }
-
-    // Date switcher buttons
+    // Date switcher buttons (always active)
     document.getElementById('tracker-prev-day').addEventListener('click', e => {
       animateButton(e.currentTarget);
       triggerHaptic('light');
@@ -686,7 +666,19 @@
       shiftTrackerDay(1);
     });
 
-    // Backfill toggles
+    const backTodayBtn = document.getElementById('tracker-back-today');
+    if (backTodayBtn) {
+      backTodayBtn.addEventListener('click', () => {
+        triggerHaptic('light');
+        editingItem = null;
+        trackerDateKey = formatDateKey(new Date());
+        renderTracker(true);
+      });
+    }
+
+    // Editable controls only exist on Today
+    if (!isToday) return;
+
     container.querySelectorAll('.backfill-link').forEach(btn => {
       btn.addEventListener('click', () => {
         triggerHaptic('light');
@@ -696,7 +688,6 @@
       });
     });
 
-    // Milk presets
     container.querySelectorAll('.quick-ml-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         animateButton(btn);
@@ -704,14 +695,15 @@
       });
     });
 
-    // Milk custom instant
-    document.getElementById('milk-quick-form').addEventListener('submit', e => {
-      e.preventDefault();
-      const ml = Number(document.getElementById('milk-quick-ml').value);
-      addMilkNow(ml);
-    });
+    const milkQuickForm = document.getElementById('milk-quick-form');
+    if (milkQuickForm) {
+      milkQuickForm.addEventListener('submit', e => {
+        e.preventDefault();
+        const ml = Number(document.getElementById('milk-quick-ml').value);
+        addMilkNow(ml);
+      });
+    }
 
-    // Milk backfill
     const milkBackfillForm = document.getElementById('milk-backfill-form');
     if (milkBackfillForm) {
       milkBackfillForm.addEventListener('submit', e => {
@@ -731,7 +723,6 @@
       });
     }
 
-    // Sleep buttons
     const sleepStartBtn = document.getElementById('sleep-start-btn');
     if (sleepStartBtn) {
       sleepStartBtn.addEventListener('click', () => {
@@ -768,12 +759,13 @@
       });
     }
 
-    // Poop button
     const poopBtn = document.getElementById('poop-now-btn');
-    poopBtn.addEventListener('click', () => {
-      animateButton(poopBtn);
-      addPoopNow();
-    });
+    if (poopBtn) {
+      poopBtn.addEventListener('click', () => {
+        animateButton(poopBtn);
+        addPoopNow();
+      });
+    }
 
     const poopBackfillForm = document.getElementById('poop-backfill-form');
     if (poopBackfillForm) {
@@ -793,7 +785,7 @@
       });
     }
 
-    // Edit item
+    // Inline edit
     container.querySelectorAll('.log-edit-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         triggerHaptic('light');
@@ -837,7 +829,7 @@
           if (!start || !end) return;
           target.start = start;
           target.end = end;
-          delete target.mins; // Recalculate from edited start & end times
+          delete target.mins;
           bumpMetric = 'sleep';
         } else if (type === 'poop') {
           const time = document.getElementById('edit-poop-time').value;
@@ -871,8 +863,69 @@
     });
   }
 
+  // ===== Daily Tracker Overview Modal =====
+  function getOverviewDateKeys() {
+    const keySet = new Set();
+    for (let i = 1; i <= 31; i++) {
+      keySet.add(formatDateKey(new Date(2026, 11, 14 + i)));
+    }
+    keySet.add(formatDateKey(new Date()));
+    keySet.add(trackerDateKey);
+    Object.keys(trackerLogs).forEach(k => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(k)) keySet.add(k);
+    });
+    return Array.from(keySet).sort();
+  }
+
+  function renderTrackerOverview() {
+    const grid = document.getElementById('overview-grid');
+    const todayKey = formatDateKey(new Date());
+    const keys = getOverviewDateKeys();
+
+    grid.innerHTML = keys.map(key => {
+      const log = getDayLogReadOnly(key);
+      const totalMilk = log.milk.reduce((sum, item) => sum + (Number(item.ml) || 0), 0);
+      const totalSleepMins = log.sleep.reduce((sum, item) => sum + getSleepEntryMins(item), 0);
+      const poopCount = log.poop.length;
+      const hasAny = totalMilk > 0 || totalSleepMins > 0 || poopCount > 0;
+      const isToday = key === todayKey;
+      const isSelected = key === trackerDateKey;
+
+      const d = parseDateKey(key);
+      const shortDate = `${d.getMonth() + 1}/${d.getDate()}`;
+      const cls = ['overview-cell'];
+      if (!hasAny && !isToday) cls.push('is-empty-day');
+      if (isToday) cls.push('is-today-cell');
+      if (isSelected) cls.push('is-selected');
+
+      return `
+        <button class="${cls.join(' ')}" data-date="${key}">
+          <div class="overview-head">
+            <span class="overview-date">${shortDate}</span>
+            ${isToday ? '<span class="overview-today-dot">当日</span>' : ''}
+          </div>
+          <div class="overview-stat ${totalMilk ? '' : 'muted'}">🍼 ${totalMilk ? `${totalMilk}ml` : '—'}</div>
+          <div class="overview-stat ${totalSleepMins ? '' : 'muted'}">🌙 ${formatDurationCompact(totalSleepMins)}</div>
+          <div class="overview-stat ${poopCount ? '' : 'muted'}">🌿 ${poopCount ? `${poopCount}次` : '—'}</div>
+        </button>
+      `;
+    }).join('');
+  }
+
+  function toggleTrackerOverview(show) {
+    const modal = document.getElementById('tracker-overview-modal');
+    if (show) {
+      triggerHaptic('light');
+      renderTrackerOverview();
+      modal.classList.remove('hidden');
+    } else {
+      modal.classList.add('hidden');
+    }
+  }
+
   setInterval(() => {
-    if (activeTab === 'tracker' && !editingItem && !openBackfill.milk && !openBackfill.sleep && !openBackfill.poop) {
+    const isToday = trackerDateKey === formatDateKey(new Date());
+    if (activeTab === 'tracker' && isToday && !editingItem && !openBackfill.milk && !openBackfill.sleep && !openBackfill.poop) {
       const focused = document.activeElement;
       if (!focused || focused.tagName !== 'INPUT') {
         renderTracker();
@@ -1009,17 +1062,19 @@
 
   function renderDayStrip() {
     const strip = document.getElementById('day-strip');
+    const todayKey = formatDateKey(new Date());
     strip.innerHTML = meals.map(m => {
       const isSelected = m.day === selectedDay;
       const isEaten = eatenDays.has(m.day);
       const dt = getMealDate(m.day);
+      const isToday = formatDateKey(new Date(2026, 11, 14 + m.day)) === todayKey;
       const dotColor = m.type === 'liver' ? 'var(--liver-dot)' : m.type === 'fish' ? 'var(--fish-dot)' : '';
       const classes = ['day-pill'];
       if (isEaten) classes.push('is-eaten');
       if (isSelected) classes.push('is-selected');
       return `
         <button class="${classes.join(' ')}" id="strip-day-${m.day}" data-day="${m.day}">
-          <span class="m-label">${dt.monthLabel}</span>
+          <span class="m-label">${isToday ? '当日' : dt.monthLabel}</span>
           <span class="d-label">${dt.date}</span>
           <span class="dot-row">${dotColor ? `<span class="dot" style="background:${dotColor}"></span>` : ''}</span>
         </button>
@@ -1027,7 +1082,7 @@
     }).join('');
   }
 
-  function renderDayDetail(slideDir) {
+  function renderDayDetail() {
     const m = meals.find(x => x.day === selectedDay);
     if (!m) return;
     const isEaten = eatenDays.has(m.day);
@@ -1079,7 +1134,7 @@
           <div style="min-width:0">
             <div class="hero-meta">
               <span class="hero-date">${dt.fullLabel} · 第${m.day}天</span>
-              ${isTodayRecipe ? '<span class="today-tag">今天</span>' : ''}
+              ${isTodayRecipe ? '<span class="today-tag">当日</span>' : ''}
               ${badgeHtml}
             </div>
             <h2 class="hero-title">${m.meat} · ${m.staple}</h2>
@@ -1206,10 +1261,12 @@
 
   function renderCalendar() {
     const grid = document.getElementById('calendar-grid');
+    const todayKey = formatDateKey(new Date());
     grid.innerHTML = meals.map(m => {
       const isEaten = eatenDays.has(m.day);
       const isSelected = m.day === selectedDay;
       const dt = getMealDate(m.day);
+      const isToday = formatDateKey(new Date(2026, 11, 14 + m.day)) === todayKey;
       const cls = ['cal-cell'];
       if (isEaten) cls.push('is-eaten');
       else if (m.type === 'liver') cls.push('is-liver');
@@ -1223,7 +1280,7 @@
       return `
         <button class="${cls.join(' ')}" data-day="${m.day}">
           ${dot}
-          <span class="cal-date">${dt.shortLabel}</span>
+          <span class="cal-date">${dt.shortLabel}${isToday ? '·当日' : ''}</span>
           <span class="cal-meat">${m.meat}</span>
         </button>
       `;
@@ -1295,13 +1352,13 @@
 
     if (tab === 'tracker') {
       title.textContent = '豆角日常记录';
-      subtitle.textContent = '一键记录 · 左右滑切换日期';
+      subtitle.textContent = '吃奶 · 睡眠 · 排便';
       progressPill.classList.add('hidden-el');
-      calBtn.classList.add('hidden-btn');
+      calBtn.classList.remove('hidden-btn');
       renderTracker();
     } else if (tab === 'recipes') {
       title.textContent = '豆角的辅食计划';
-      subtitle.textContent = '2026.12.15 起 · 左右滑切换日期';
+      subtitle.textContent = '2026.12.15 起 · 约 7 月龄 · 配方奶喂养';
       progressPill.classList.remove('hidden-el');
       calBtn.classList.remove('hidden-btn');
       updateTodayTheme();
@@ -1323,9 +1380,7 @@
     const btn = e.target.closest('.day-pill');
     if (btn) {
       triggerHaptic('light');
-      const nextDay = Number(btn.dataset.day);
-      const dir = nextDay > selectedDay ? 'next' : nextDay < selectedDay ? 'prev' : null;
-      selectDay(nextDay, true, dir);
+      selectDay(Number(btn.dataset.day), true);
     }
   });
 
@@ -1339,28 +1394,37 @@
     }
   });
 
-  document.getElementById('calendar-btn').addEventListener('click', () => toggleCalendar(true));
+  document.getElementById('overview-grid').addEventListener('click', e => {
+    const btn = e.target.closest('.overview-cell');
+    if (btn) {
+      triggerHaptic('light');
+      toggleTrackerOverview(false);
+      editingItem = null;
+      openBackfill = { milk: false, sleep: false, poop: false };
+      trackerDateKey = btn.dataset.date;
+      if (activeTab !== 'tracker') switchTab('tracker');
+      else renderTracker(true);
+    }
+  });
+
+  document.getElementById('calendar-btn').addEventListener('click', () => {
+    if (activeTab === 'tracker') toggleTrackerOverview(true);
+    else if (activeTab === 'recipes') toggleCalendar(true);
+  });
+
   document.getElementById('calendar-done-btn').addEventListener('click', () => toggleCalendar(false));
   document.getElementById('calendar-modal').addEventListener('click', e => {
     if (e.target.id === 'calendar-modal') toggleCalendar(false);
   });
 
+  document.getElementById('overview-done-btn').addEventListener('click', () => toggleTrackerOverview(false));
+  document.getElementById('tracker-overview-modal').addEventListener('click', e => {
+    if (e.target.id === 'tracker-overview-modal') toggleTrackerOverview(false);
+  });
+
   document.getElementById('tab-tracker').addEventListener('click', () => switchTab('tracker', true));
   document.getElementById('tab-recipes').addEventListener('click', () => switchTab('recipes', true));
   document.getElementById('tab-guide').addEventListener('click', () => switchTab('guide', true));
-
-  // Attach full-page left/right swipe gestures on both date-based tabs
-  attachPageSwipe(
-    document.getElementById('tracker-scroll'),
-    () => shiftTrackerDay(1),
-    () => shiftTrackerDay(-1)
-  );
-
-  attachPageSwipe(
-    document.getElementById('recipe-scroll'),
-    () => { if (selectedDay < 31) selectDay(selectedDay + 1, true, 'next'); },
-    () => { if (selectedDay > 1) selectDay(selectedDay - 1, true, 'prev'); }
-  );
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

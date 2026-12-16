@@ -1183,6 +1183,119 @@ html, body {
 
 .edit-save-btn:active { transform: scale(0.95); }
 
+/* Non-Today Read-Only Muted State */
+.readonly-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: #EFECE7;
+  color: #7D776F;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.tracker-readonly .summary-tile,
+.tracker-readonly .card {
+  background: #F5F4F1;
+  border-color: rgba(35, 33, 30, 0.05);
+  filter: grayscale(0.75);
+  opacity: 0.88;
+}
+
+.tracker-readonly .summary-val.sage {
+  color: #5C5852;
+}
+
+.tracker-readonly .log-badge {
+  background: #E8E5DF;
+  color: #5C5852;
+}
+
+/* Tracker Overview Grid */
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  overflow-y: auto;
+  padding-top: 4px;
+}
+
+.overview-cell {
+  border-radius: 16px;
+  padding: 9px 8px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.overview-cell:active { transform: scale(0.96); }
+
+.overview-cell.is-empty-day {
+  background: #F5F3EF;
+  opacity: 0.72;
+}
+
+.overview-cell.is-today-cell {
+  background: var(--eaten-bg);
+  border-color: var(--eaten-border);
+  opacity: 1;
+}
+
+.overview-cell.is-selected {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
+  opacity: 1;
+}
+
+.overview-cell.is-today-cell.is-selected {
+  border-color: var(--sage);
+  box-shadow: 0 0 0 1px var(--sage);
+}
+
+.overview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.overview-date {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.overview-today-dot {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--sage);
+  color: #FFFFFF;
+}
+
+.overview-stat {
+  font-size: 11px;
+  color: #5C564E;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.overview-stat.muted {
+  color: #ABA49B;
+}
+
+
 
 
 
