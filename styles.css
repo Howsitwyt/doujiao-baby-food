@@ -116,6 +116,7 @@ html, body {
 /* Views */
 .view-pane {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -184,11 +185,24 @@ html, body {
 /* Scroll Content */
 .scroll-content {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 8px 20px calc(env(safe-area-inset-bottom, 0px) + 92px);
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 20px 0;
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.scroll-content > * {
+  flex-shrink: 0;
+}
+
+.scroll-content::after {
+  content: '';
+  display: block;
+  flex-shrink: 0;
+  height: calc(env(safe-area-inset-bottom, 0px) + 96px);
 }
 
 /* Cards */
@@ -995,17 +1009,7 @@ html, body {
   border-top: 1px dashed var(--hairline);
 }
 
-/* Tactile Animations & Swipe Transitions */
-@keyframes slideInFromRight {
-  from { opacity: 0.45; transform: translateX(26px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
-@keyframes slideInFromLeft {
-  from { opacity: 0.45; transform: translateX(-26px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
+/* Tactile Button & Item Animations (No page flip/slide animation) */
 @keyframes btnPop {
   0% { transform: scale(1); }
   40% { transform: scale(0.92); }
@@ -1024,14 +1028,6 @@ html, body {
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-.slide-in-right {
-  animation: slideInFromRight 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.slide-in-left {
-  animation: slideInFromLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
 .btn-pop {
   animation: btnPop 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -1045,9 +1041,39 @@ html, body {
 }
 
 .swipe-surface {
-  will-change: transform;
   touch-action: pan-y;
 }
+
+/* Today Page Visual Distinction */
+.app-shell.is-today-page {
+  background: #F1F7F2;
+}
+
+.app-shell.is-today-page .app-header {
+  background: rgba(241, 247, 242, 0.94);
+}
+
+.date-nav.is-today {
+  background: #E8F4EB;
+  border-color: #C7E3CE;
+}
+
+.date-nav.is-today .date-nav-btn {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.back-today-btn {
+  border: none;
+  background: var(--warm-pill);
+  color: var(--sage-dark);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.back-today-btn:active { transform: scale(0.94); }
 
 /* Floating Confirmation Toast */
 .toast-pill {

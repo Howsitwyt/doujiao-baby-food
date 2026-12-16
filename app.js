@@ -59,14 +59,23 @@
     }, 1700);
   }
 
-  function playSlideAnim(el, direction) {
-    if (!el || !direction) return;
-    el.classList.remove('slide-in-left', 'slide-in-right');
-    void el.offsetWidth;
-    el.classList.add(direction === 'next' ? 'slide-in-right' : 'slide-in-left');
+  function updateTodayTheme() {
+    const shell = document.querySelector('.app-shell');
+    if (!shell) return;
+    const todayKey = formatDateKey(new Date());
+    let isTodayView = false;
+    if (activeTab === 'tracker') {
+      isTodayView = trackerDateKey === todayKey;
+    } else if (activeTab === 'recipes') {
+      const recipeDate = new Date(2026, 11, 14 + selectedDay);
+      isTodayView = formatDateKey(recipeDate) === todayKey;
+    }
+    shell.classList.toggle('is-today-page', isTodayView);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', isTodayView ? '#F1F7F2' : '#FAF8F5');
   }
 
-  // ===== Reusable Horizontal Swipe-to-Switch-Day Handler =====
+  // ===== Reusable Horizontal Swipe-to-Switch-Day Handler (Instant, no slide animation) =====
   function attachPageSwipe(element, onSwipeNext, onSwipePrev) {
     if (!element) return;
     element.classList.add('swipe-surface');
@@ -79,14 +88,12 @@
     element.addEventListener('touchstart', e => {
       if (e.touches.length !== 1) return;
       const target = e.target;
-      // Do not hijack horizontal scroll strips or text inputs
       if (target.closest('.day-strip, .icon-strip, input, textarea, select')) return;
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
       tracking = true;
       lockedHorizontal = false;
       lastDx = 0;
-      element.style.transition = 'none';
     }, { passive: true });
 
     element.addEventListener('touchmove', e => {
@@ -96,7 +103,6 @@
       if (!lockedHorizontal) {
         if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
           tracking = false;
-          element.style.transform = '';
           return;
         }
         if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
@@ -105,25 +111,16 @@
       }
       if (lockedHorizontal) {
         lastDx = dx;
-        // Subtle damped rubber-band follow
-        const offset = Math.max(-44, Math.min(44, dx * 0.28));
-        element.style.transform = `translateX(${offset}px)`;
       }
     }, { passive: true });
 
     function finishTouch() {
       if (!tracking) return;
       tracking = false;
-      element.style.transition = 'transform 0.18s ease-out';
-      element.style.transform = '';
       if (lockedHorizontal && Math.abs(lastDx) >= 52) {
-        if (lastDx < 0) {
-          triggerHaptic('light');
-          onSwipeNext();
-        } else {
-          triggerHaptic('light');
-          onSwipePrev();
-        }
+        triggerHaptic('light');
+        if (lastDx < 0) onSwipeNext();
+        else onSwipePrev();
       }
       lockedHorizontal = false;
       lastDx = 0;
@@ -390,15 +387,19 @@
       : 0;
 
     const container = document.getElementById('tracker-scroll');
+    const prevScrollTop = container.scrollTop;
+    const addedIdForScroll = lastAddedId;
     container.innerHTML = `
       <!-- Date Switcher -->
-      <section class="date-nav">
+      <section class="date-nav ${isToday ? 'is-today' : ''}">
         <button class="date-nav-btn" id="tracker-prev-day" aria-label="前一天">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <div class="date-nav-label">
           <span>${formatTrackerDateLabel(trackerDateKey)}</span>
-          ${isToday ? '<span class="today-tag">今天</span>' : ''}
+          ${isToday
+            ? '<span class="today-tag">今天</span>'
+            : '<button class="back-today-btn" id="tracker-back-today">回今天</button>'}
         </div>
         <button class="date-nav-btn" id="tracker-next-day" aria-label="后一天">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
@@ -650,7 +651,27 @@
 
     lastAddedId = null;
     bumpMetric = null;
-    if (slideDir) playSlideAnim(container, slideDir);
+    updateTodayTheme();
+
+    container.scrollTop = slideDir ? 0 : prevScrollTop;
+    if (addedIdForScroll) {
+      const newEl = container.querySelector('.item-enter');
+      if (newEl) {
+        requestAnimationFrame(() => {
+          newEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      }
+    }
+
+    const backTodayBtn = document.getElementById('tracker-back-today');
+    if (backTodayBtn) {
+      backTodayBtn.addEventListener('click', () => {
+        triggerHaptic('light');
+        editingItem = null;
+        trackerDateKey = formatDateKey(new Date());
+        renderTracker();
+      });
+    }
 
     // Date switcher buttons
     document.getElementById('tracker-prev-day').addEventListener('click', e => {
@@ -1048,6 +1069,9 @@
       </div>
     `).join('');
 
+    const recipeDate = new Date(2026, 11, 14 + m.day);
+    const isTodayRecipe = formatDateKey(recipeDate) === formatDateKey(new Date());
+
     const container = document.getElementById('recipe-scroll');
     container.innerHTML = `
       <section class="card">
@@ -1055,6 +1079,7 @@
           <div style="min-width:0">
             <div class="hero-meta">
               <span class="hero-date">${dt.fullLabel} · 第${m.day}天</span>
+              ${isTodayRecipe ? '<span class="today-tag">今天</span>' : ''}
               ${badgeHtml}
             </div>
             <h2 class="hero-title">${m.meat} · ${m.staple}</h2>
@@ -1152,7 +1177,7 @@
       </section>
     `;
 
-    if (slideDir) playSlideAnim(container, slideDir);
+    updateTodayTheme();
 
     const eatenBtn = document.getElementById('toggle-eaten-btn');
     if (eatenBtn) {
@@ -1205,13 +1230,13 @@
     }).join('');
   }
 
-  function selectDay(day, shouldScrollStrip = true, slideDir = null) {
+  function selectDay(day, shouldScrollStrip = true) {
     if (day < 1 || day > 31) return;
     selectedDay = day;
     cookMode = 'fry';
     persistRecipeState();
     renderDayStrip();
-    renderDayDetail(slideDir);
+    renderDayDetail();
     document.getElementById('recipe-scroll').scrollTop = 0;
     if (shouldScrollStrip) {
       const el = document.getElementById(`strip-day-${day}`);
@@ -1279,6 +1304,7 @@
       subtitle.textContent = '2026.12.15 起 · 左右滑切换日期';
       progressPill.classList.remove('hidden-el');
       calBtn.classList.remove('hidden-btn');
+      updateTodayTheme();
       setTimeout(() => {
         const el = document.getElementById(`strip-day-${selectedDay}`);
         if (el) el.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
@@ -1288,6 +1314,7 @@
       subtitle.textContent = '性状 · 用量 · 安全与护理';
       progressPill.classList.add('hidden-el');
       calBtn.classList.add('hidden-btn');
+      updateTodayTheme();
     }
   }
 
